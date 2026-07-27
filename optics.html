@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Front Row of the IMAX — Exact Optics</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: #fffff8; }
+  body {
+    font-family: Charter, "Iowan Old Style", Georgia, serif;
+    color: #222;
+    line-height: 1.45;
+    max-width: 58rem;
+    margin: 0 auto;
+    padding: 3rem 1.5rem 4rem;
+  }
+  a { color: #8b0000; }
+  h1 {
+    font-size: 1.7rem;
+    font-weight: normal;
+    font-variant: small-caps;
+    letter-spacing: 0.03em;
+    margin-bottom: 0.4rem;
+  }
+  p.sub { color: #555; margin-bottom: 1.6rem; max-width: 36rem; }
+  #stage {
+    position: relative;
+    background: #000;
+    border-radius: 2px;
+    min-height: 14rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 0.5rem;
+  }
+  #stage.empty { background: #f4f4ec; border: 1px dashed #bbb; }
+  #view { display: block; max-width: 100%; height: auto; }
+  #placeholder { color: #888; padding: 3rem 1rem; text-align: center; }
+  #fov { font-size: 0.9rem; color: #777; margin-bottom: 1.2rem; min-height: 1.3em; }
+  #controls { max-width: 36rem; }
+  .row {
+    display: grid;
+    grid-template-columns: 8rem 1fr 4.5rem;
+    align-items: center;
+    gap: 0.9rem;
+    margin-bottom: 0.55rem;
+  }
+  .row label { font-variant: small-caps; letter-spacing: 0.02em; }
+  .row output { font-size: 0.9rem; color: #555; text-align: right; font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; accent-color: #8b0000; }
+  select {
+    font: inherit; font-size: 0.95rem;
+    background: #fffff8; border: 1px solid #999; border-radius: 2px;
+    padding: 0.2rem 0.4rem; grid-column: 2 / 4;
+  }
+  #buttons { margin-top: 1.1rem; display: flex; gap: 0.7rem; flex-wrap: wrap; }
+  button, label.btn {
+    font: inherit; font-size: 0.95rem;
+    background: #fffff8; border: 1px solid #999; border-radius: 2px;
+    padding: 0.35rem 0.9rem; cursor: pointer;
+  }
+  button:hover:enabled, label.btn:hover { border-color: #8b0000; color: #8b0000; }
+  button:disabled { color: #aaa; border-color: #ddd; cursor: default; }
+  p.note { margin-top: 1.4rem; font-size: 0.88rem; color: #777; max-width: 36rem; }
+</style>
+</head>
+<body>
+<h1>Front row of the IMAX, exactly</h1>
+<p class="sub">Your image plays on a life-size IMAX screen and light rays are traced from it
+to your seat. Distortion comes only from geometry — no fudge factors.
+The one free choice is the eye model (see the note below).
+Back to <a href="index.html">the toy version</a>.</p>
+
+<div id="stage" class="empty">
+  <canvas id="view" hidden></canvas>
+  <div id="placeholder">Drop an image here, paste one, or use “choose image” below.</div>
+</div>
+<div id="fov"></div>
+
+<div id="controls">
+  <div class="row"><label for="screen">screen</label>
+    <select id="screen">
+      <option value="gt" selected>IMAX GT — 22 m × 15.4 m (1.43:1)</option>
+      <option value="laser">IMAX Digital — 19 m × 10 m (1.90:1)</option>
+    </select></div>
+  <div class="row"><label for="proj">eye model</label>
+    <select id="proj">
+      <option value="stereo" selected>stereographic (perceptual wide-angle)</option>
+      <option value="equi">equidistant fisheye (retina-like)</option>
+      <option value="rect">rectilinear pinhole (straight lines stay straight)</option>
+      <option value="iphone1x">iPhone 1× main camera (26 mm equiv, 4:3)</option>
+      <option value="iphone05">iPhone 0.5× ultra-wide (13 mm equiv, 4:3)</option>
+    </select></div>
+  <div class="row"><label for="dist">row distance</label><input type="range" id="dist" min="3" max="40" step="0.1" value="7"><output></output></div>
+  <div class="row"><label for="offset">seat offset</label><input type="range" id="offset" min="-15" max="15" step="0.1" value="0"><output></output></div>
+  <div class="row"><label for="eyeH">eye height</label><input type="range" id="eyeH" min="0.5" max="3" step="0.05" value="1.2"><output></output></div>
+  <div class="row"><label for="sag">screen curve</label><input type="range" id="sag" min="0" max="2.5" step="0.05" value="0.6"><output></output></div>
+  <div id="buttons">
+    <label class="btn" for="file">choose image</label>
+    <input type="file" id="file" accept="image/*" hidden>
+    <button id="download" disabled>download png</button>
+    <button id="reset">reset</button>
+  </div>
+</div>
+
+<p class="note">The model: a flat or cylindrically curved screen of true IMAX dimensions,
+bottom edge 1 m above the floor, your image letterboxed onto it; a viewer at the chosen
+seat gazing at screen centre; rays traced back from the eye to the screen. What geometry
+alone cannot decide is how to flatten a 100°-plus visual field into a rectangle — every
+flat picture of a wide view must pick a projection, and the retina isn’t flat. That choice
+is the “eye model” above. Ignored: binocular vision, focus, screen-gain brightness
+falloff, and your brain’s shape constancy, which quietly undoes much of this when you’re
+actually in the seat. The iPhone options are idealised: Apple’s corrected output is
+rectilinear at the lens’s true field of view, held landscape and aimed at screen centre,
+but the residual distortion left after their proprietary correction isn’t public.</p>
+
+<script>
+"use strict";
+
+const PREVIEW_MAX = 800;      // output max dimension for live preview
+const PREVIEW_SRC_MAX = 1100; // source downscale for preview sampling
+const SCREEN_BOTTOM = 1.0;    // metres above the floor
+const SCREENS = {
+  gt:    { w: 22,  h: 15.4 },
+  laser: { w: 19,  h: 10 },
+};
+// Fixed-frame cameras: rectilinear at the lens's true field of view, unlike
+// the eye models above, which auto-fit the frame to the screen. Half-frame
+// tangents come from the 35 mm-equivalent focal length on a 4:3 frame with
+// the full-frame diagonal (43.27 mm -> 34.61 mm × 25.96 mm).
+const CAMERAS = {
+  iphone1x: { fmm: 26 },
+  iphone05: { fmm: 13 },
+};
+const camTan = c => ({ tx: 17.31 / c.fmm, ty: 12.98 / c.fmm });
+const DEFAULTS = { screen: "gt", proj: "stereo", dist: 7, offset: 0, eyeH: 1.2, sag: 0.6 };
+
+const state = { ...DEFAULTS, full: null, previewSrc: null };
+
+const stage = document.getElementById("stage");
+const view = document.getElementById("view");
+const placeholder = document.getElementById("placeholder");
+const fovEl = document.getElementById("fov");
+const downloadBtn = document.getElementById("download");
+
+// ---- vectors -------------------------------------------------------------
+
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const norm = a => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0]/l, a[1]/l, a[2]/l]; };
+
+// ---- scene ---------------------------------------------------------------
+// Metres. Screen chord centred on x=0 in the z=0 plane, bulging toward the
+// viewer (+z) when curved. Viewer at z = dist looking at screen centre.
+
+function setupCamera(p) {
+  const scr = SCREENS[p.screen];
+  const W = scr.w, H = scr.h;
+  const yBot = SCREEN_BOTTOM, yTop = yBot + H;
+  const s = Math.min(p.sag, p.dist - 1);
+  const flat = s < 1e-3;
+  let R = 0, thMax = 0;
+  if (!flat) {
+    R = (s*s + (W/2)*(W/2)) / (2*s);
+    thMax = Math.asin((W/2) / R);
+  }
+  const E = [p.offset, p.eyeH, p.dist];
+  const f = norm(sub([0, yBot + H/2, 0], E));
+  const right = norm(cross(f, [0, 1, 0]));
+  const up = cross(right, f);
+  return { W, H, yBot, yTop, E, f, right, up, flat, R, thMax };
+}
+
+// Point on the screen surface for texture coordinates (u across, v down).
+function screenPoint(u, v, cam) {
+  const y = cam.yTop - v * cam.H;
+  if (cam.flat) return [(u - 0.5) * cam.W, y, 0];
+  const th = (u - 0.5) * 2 * cam.thMax;
+  return [cam.R * Math.sin(th), y, cam.R - cam.R * Math.cos(th)];
+}
+
+// Forward projection: 3D point -> (px, py) in the chosen eye model.
+// Radial coordinate r(theta): rect tan(th), stereo 2tan(th/2), equi th.
+function projectPoint(S, cam, proj) {
+  if (CAMERAS[proj]) proj = "rect";
+  const d = norm(sub(S, cam.E));
+  const cf = dot(d, cam.f), cr = dot(d, cam.right), cu = dot(d, cam.up);
+  if (proj === "rect") {
+    if (cf < 1e-6) return null;
+    return [cr / cf, cu / cf];
+  }
+  const th = Math.acos(Math.max(-1, Math.min(1, cf)));
+  const sinth = Math.sqrt(Math.max(1e-12, 1 - cf*cf));
+  const r = proj === "equi" ? th : 2 * Math.tan(th / 2);
+  const k = r / sinth;
+  return [cr * k, cu * k];
+}
+
+// Inverse projection: (px, py) -> ray direction (unnormalised is fine).
+function pixelRay(px, py, cam, proj) {
+  if (CAMERAS[proj]) proj = "rect";
+  const F = cam.f, Rt = cam.right, U = cam.up;
+  if (proj === "rect") {
+    return [F[0] + px*Rt[0] + py*U[0], F[1] + px*Rt[1] + py*U[1], F[2] + px*Rt[2] + py*U[2]];
+  }
+  const r = Math.hypot(px, py);
+  if (r < 1e-9) return F;
+  const th = proj === "equi" ? r : 2 * Math.atan(r / 2);
+  const c = Math.sin(th) / r, ct = Math.cos(th);
+  return [ct*F[0] + c*(px*Rt[0] + py*U[0]),
+          ct*F[1] + c*(px*Rt[1] + py*U[1]),
+          ct*F[2] + c*(px*Rt[2] + py*U[2])];
+}
+
+// Ray–screen intersection. Returns 3D point or null.
+function intersect(E, w, cam) {
+  if (cam.flat) {
+    if (w[2] > -1e-9) return null;
+    const t = -E[2] / w[2];
+    return [E[0] + t*w[0], E[1] + t*w[1], 0];
+  }
+  // Vertical cylinder, axis at (0, ·, R), radius R.
+  const ex = E[0], ez = E[2] - cam.R;
+  const a = w[0]*w[0] + w[2]*w[2];
+  if (a < 1e-12) return null;
+  const b = 2 * (ex*w[0] + ez*w[2]);
+  const c = ex*ex + ez*ez - cam.R*cam.R;
+  const disc = b*b - 4*a*c;
+  if (disc <= 0) return null;
+  const sq = Math.sqrt(disc);
+  let t = (-b + sq) / (2*a);           // viewer sits inside the cylinder
+  if (c > 0) {                          // …unless very far back: nearer root
+    const t0 = (-b - sq) / (2*a);
+    if (t0 > 0) t = t0;
+  }
+  if (t <= 0) return null;
+  return [E[0] + t*w[0], E[1] + t*w[1], E[2] + t*w[2]];
+}
+
+// Screen texture coordinates of a surface point.
+function screenUV(P, cam) {
+  const u = cam.flat
+    ? P[0] / cam.W + 0.5
+    : 0.5 + Math.atan2(P[0], cam.R - P[2]) / (2 * cam.thMax);
+  return [u, (cam.yTop - P[1]) / cam.H];
+}
+
+// ---- framing -------------------------------------------------------------
+// The output frame is the bounding box of the screen in the eye model,
+// plus a small margin of theatre darkness.
+
+function computeView(p) {
+  const cam = setupCamera(p);
+  const ang = (a, b) => {
+    const da = norm(sub(screenPoint(a[0], a[1], cam), cam.E));
+    const db = norm(sub(screenPoint(b[0], b[1], cam), cam.E));
+    return Math.acos(Math.max(-1, Math.min(1, dot(da, db)))) * 180 / Math.PI;
+  };
+  const hfov = ang([0, 0.5], [1, 0.5]), vfov = ang([0.5, 0], [0.5, 1]);
+
+  const spec = CAMERAS[p.proj];
+  if (spec) {
+    // Fixed frame aimed at screen centre; the screen may overflow it.
+    const { tx, ty } = camTan(spec);
+    const deg = t => 2 * Math.atan(t) * 180 / Math.PI;
+    return { cam, x0: -tx, x1: tx, y0: -ty, y1: ty, hfov, vfov,
+             camFov: [deg(tx), deg(ty)] };
+  }
+
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  const N = 96;
+  for (let i = 0; i <= N; i++) {
+    for (const [u, v] of [[i/N, 0], [i/N, 1], [0, i/N], [1, i/N]]) {
+      const q = projectPoint(screenPoint(u, v, cam), cam, p.proj);
+      if (!q) continue;
+      x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]);
+      y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]);
+    }
+  }
+  if (!isFinite(x0) || x1 - x0 < 1e-9 || y1 - y0 < 1e-9) return null;
+  const mx = (x1 - x0) * 0.03, my = (y1 - y0) * 0.03;
+  return { cam, x0: x0 - mx, x1: x1 + mx, y0: y0 - my, y1: y1 + my, hfov, vfov };
+}
+
+// ---- rendering -----------------------------------------------------------
+
+function warp(srcData, sw, sh, vw, maxDim, proj) {
+  const { cam, x0, x1, y0, y1 } = vw;
+  const bw = x1 - x0, bh = y1 - y0;
+  const scale = maxDim / Math.max(bw, bh);
+  const w = Math.max(1, Math.round(bw * scale));
+  const h = Math.max(1, Math.round(bh * scale));
+  const out = new ImageData(w, h);
+  const s = srcData.data, d = out.data;
+
+  // Letterbox the image onto the screen, preserving its aspect ratio.
+  const As = cam.W / cam.H, Ai = sw / sh;
+  const uSpan = Ai < As ? Ai / As : 1;
+  const vSpan = Ai < As ? 1 : As / Ai;
+  const u0 = 0.5 - uSpan / 2, v0 = 0.5 - vSpan / 2;
+
+  for (let y = 0; y < h; y++) {
+    const py = y1 - (y + 0.5) / h * bh;
+    for (let x = 0; x < w; x++) {
+      const px = x0 + (x + 0.5) / w * bw;
+      const di = (y * w + x) * 4;
+      d[di + 3] = 255;
+      const ray = pixelRay(px, py, cam, proj);
+      const P = ray && intersect(cam.E, ray, cam);
+      if (!P) continue;                       // off-screen: theatre black
+      const [u, v] = screenUV(P, cam);
+      if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+      const iu = (u - u0) / uSpan, iv = (v - v0) / vSpan;
+      if (iu < 0 || iu >= 1 || iv < 0 || iv >= 1) {
+        d[di] = d[di+1] = d[di+2] = 8;        // screen showing black bars
+        continue;
+      }
+      const sx = Math.min(sw - 1, iu * (sw - 1));
+      const sy = Math.min(sh - 1, iv * (sh - 1));
+      const xA = sx | 0, yA = sy | 0;
+      const xB = Math.min(xA + 1, sw - 1), yB = Math.min(yA + 1, sh - 1);
+      const fx = sx - xA, fy = sy - yA;
+      const i00 = (yA*sw + xA)*4, i10 = (yA*sw + xB)*4;
+      const i01 = (yB*sw + xA)*4, i11 = (yB*sw + xB)*4;
+      for (let ch = 0; ch < 3; ch++) {
+        const top = s[i00+ch] + (s[i10+ch] - s[i00+ch]) * fx;
+        const bot = s[i01+ch] + (s[i11+ch] - s[i01+ch]) * fx;
+        d[di+ch] = top + (bot - top) * fy;
+      }
+    }
+  }
+  return out;
+}
+
+let renderQueued = false;
+function requestRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
+}
+
+function render() {
+  if (!state.previewSrc) return;
+  const vw = computeView(state);
+  if (!vw) return;
+  const { data, w: sw, h: sh } = state.previewSrc;
+  const out = warp(data, sw, sh, vw, PREVIEW_MAX, state.proj);
+  view.width = out.width; view.height = out.height;
+  view.getContext("2d").putImageData(out, 0, 0);
+  fovEl.textContent = vw.camFov
+    ? `Camera frame ${vw.camFov[0].toFixed(0)}° × ${vw.camFov[1].toFixed(0)}°; ` +
+      `the screen subtends ${vw.hfov.toFixed(0)}° × ${vw.vfov.toFixed(0)}°.`
+    : `The screen fills ${vw.hfov.toFixed(0)}° × ${vw.vfov.toFixed(0)}° of your view.`;
+}
+
+// ---- image loading -------------------------------------------------------
+
+async function loadImage(source) {
+  let bmp;
+  try {
+    bmp = await createImageBitmap(source, { imageOrientation: "from-image" });
+  } catch (e) {
+    try { bmp = await createImageBitmap(source); }
+    catch (e2) { alert("Couldn’t read that as an image."); return; }
+  }
+  const full = document.createElement("canvas");
+  full.width = bmp.width; full.height = bmp.height;
+  full.getContext("2d").drawImage(bmp, 0, 0);
+  state.full = full;
+
+  const sc = Math.min(1, PREVIEW_SRC_MAX / Math.max(bmp.width, bmp.height));
+  const pw = Math.max(1, Math.round(bmp.width * sc));
+  const ph = Math.max(1, Math.round(bmp.height * sc));
+  const pc = document.createElement("canvas");
+  pc.width = pw; pc.height = ph;
+  const pctx = pc.getContext("2d");
+  pctx.drawImage(bmp, 0, 0, pw, ph);
+  state.previewSrc = { data: pctx.getImageData(0, 0, pw, ph), w: pw, h: ph };
+  bmp.close && bmp.close();
+
+  view.hidden = false;
+  placeholder.hidden = true;
+  stage.classList.remove("empty");
+  downloadBtn.disabled = false;
+  requestRender();
+}
+
+// ---- controls ------------------------------------------------------------
+
+const FMT = {
+  dist:   v => v.toFixed(1) + " m",
+  offset: v => (v > 0 ? "+" : "") + v.toFixed(1) + " m",
+  eyeH:   v => v.toFixed(2) + " m",
+  sag:    v => v.toFixed(2) + " m",
+};
+const sliders = {};
+for (const key of Object.keys(FMT)) {
+  const el = document.getElementById(key);
+  sliders[key] = el;
+  const out = el.parentElement.querySelector("output");
+  out.textContent = FMT[key](state[key]);
+  el.addEventListener("input", () => {
+    state[key] = parseFloat(el.value);
+    out.textContent = FMT[key](state[key]);
+    requestRender();
+  });
+}
+for (const key of ["screen", "proj"]) {
+  document.getElementById(key).addEventListener("change", ev => {
+    state[key] = ev.target.value;
+    requestRender();
+  });
+}
+
+document.getElementById("reset").addEventListener("click", () => {
+  Object.assign(state, DEFAULTS);
+  for (const [key, el] of Object.entries(sliders)) {
+    el.value = state[key];
+    el.parentElement.querySelector("output").textContent = FMT[key](state[key]);
+  }
+  document.getElementById("screen").value = state.screen;
+  document.getElementById("proj").value = state.proj;
+  requestRender();
+});
+
+document.getElementById("file").addEventListener("change", ev => {
+  if (ev.target.files[0]) loadImage(ev.target.files[0]);
+});
+document.addEventListener("dragover", ev => ev.preventDefault());
+document.addEventListener("drop", ev => {
+  ev.preventDefault();
+  const f = [...ev.dataTransfer.files].find(f => f.type.startsWith("image/"));
+  if (f) loadImage(f);
+});
+document.addEventListener("paste", ev => {
+  const f = [...(ev.clipboardData?.items || [])]
+    .find(i => i.type.startsWith("image/"))?.getAsFile();
+  if (f) loadImage(f);
+});
+
+// ---- export --------------------------------------------------------------
+
+downloadBtn.addEventListener("click", () => {
+  if (!state.full) return;
+  const vw = computeView(state);
+  if (!vw) return;
+  const w = state.full.width, h = state.full.height;
+  const src = state.full.getContext("2d").getImageData(0, 0, w, h);
+  const maxDim = Math.min(4096, Math.max(1600, Math.max(w, h)));
+  const out = warp(src, w, h, vw, maxDim, state.proj);
+  const oc = document.createElement("canvas");
+  oc.width = out.width; oc.height = out.height;
+  oc.getContext("2d").putImageData(out, 0, 0);
+  oc.toBlob(blob => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "imax-front-row-exact.png";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, "image/png");
+});
+</script>
+</body>
+</html>

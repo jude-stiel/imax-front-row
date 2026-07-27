@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Front Row of the IMAX</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: #fffff8; }
+  body {
+    font-family: Charter, "Iowan Old Style", Georgia, serif;
+    color: #222;
+    line-height: 1.45;
+    max-width: 58rem;
+    margin: 0 auto;
+    padding: 3rem 1.5rem 4rem;
+  }
+  h1 {
+    font-size: 1.7rem;
+    font-weight: normal;
+    font-variant: small-caps;
+    letter-spacing: 0.03em;
+    margin-bottom: 0.4rem;
+  }
+  p.sub { color: #555; margin-bottom: 1.6rem; max-width: 34rem; }
+  a { color: #8b0000; }
+  #stage {
+    position: relative;
+    background: #111;
+    border-radius: 2px;
+    min-height: 14rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 1.4rem;
+    cursor: crosshair;
+  }
+  #stage.empty { background: #f4f4ec; border: 1px dashed #bbb; cursor: default; }
+  #view { display: block; max-width: 100%; height: auto; }
+  #placeholder { color: #888; padding: 3rem 1rem; text-align: center; }
+  #controls { max-width: 34rem; }
+  .row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr 3.2rem;
+    align-items: center;
+    gap: 0.9rem;
+    margin-bottom: 0.55rem;
+  }
+  .row label { font-variant: small-caps; letter-spacing: 0.02em; }
+  .row output { font-size: 0.9rem; color: #555; text-align: right; font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; accent-color: #8b0000; }
+  #buttons { margin-top: 1.1rem; display: flex; gap: 0.7rem; flex-wrap: wrap; }
+  button, label.btn {
+    font: inherit;
+    font-size: 0.95rem;
+    background: #fffff8;
+    border: 1px solid #999;
+    border-radius: 2px;
+    padding: 0.35rem 0.9rem;
+    cursor: pointer;
+  }
+  button:hover:enabled, label.btn:hover { border-color: #8b0000; color: #8b0000; }
+  button:disabled { color: #aaa; border-color: #ddd; cursor: default; }
+  p.note { margin-top: 1.4rem; font-size: 0.88rem; color: #777; max-width: 34rem; }
+</style>
+</head>
+<body>
+<h1>Front row of the IMAX</h1>
+<p class="sub">Drop, paste, or choose an image, then click or drag on it to aim the bulge.
+The guide circle never appears in the download.
+Also see <a href="optics.html">the physically exact version</a>.</p>
+
+<div id="stage" class="empty">
+  <canvas id="view" hidden></canvas>
+  <div id="placeholder">Drop an image here, paste one, or use “choose image” below.</div>
+</div>
+
+<div id="controls">
+  <div class="row"><label for="strength">bulge</label><input type="range" id="strength" min="0" max="100" value="55"><output for="strength">55</output></div>
+  <div class="row"><label for="radius">radius</label><input type="range" id="radius" min="10" max="100" value="45"><output for="radius">45</output></div>
+  <div class="row"><label for="tilt">tilt</label><input type="range" id="tilt" min="0" max="100" value="25"><output for="tilt">25</output></div>
+  <div id="buttons">
+    <label class="btn" for="file">choose image</label>
+    <input type="file" id="file" accept="image/*" hidden>
+    <button id="download" disabled>download png</button>
+    <button id="reset">reset</button>
+  </div>
+</div>
+
+<p class="note">Everything runs locally in this page — no uploads. Downloads render at the
+image’s full resolution.</p>
+
+<script>
+"use strict";
+
+const PREVIEW_MAX = 900;
+
+const state = {
+  full: null,        // offscreen canvas, original resolution
+  preview: null,     // {w, h, src: ImageData}
+  cx: 0.5, cy: 0.45, // bulge centre, fraction of image size
+  strength: 0.55,    // 0..1  -> exponent 0..2.5
+  radius: 0.45,      // fraction of min(w, h)
+  tilt: 0.25,        // 0..1  -> keystone 0..0.6
+};
+
+const stage = document.getElementById("stage");
+const view = document.getElementById("view");
+const placeholder = document.getElementById("placeholder");
+const downloadBtn = document.getElementById("download");
+const sliders = {
+  strength: document.getElementById("strength"),
+  radius: document.getElementById("radius"),
+  tilt: document.getElementById("tilt"),
+};
+
+// ---- the warp ------------------------------------------------------------
+// Inverse mapping, dest -> src. Composition: tilt(bulge(original)).
+// Tilt is a keystone "looking up": top row shrinks, bottom row magnifies.
+
+function tiltParams(p) {
+  return { t: p.tilt * 0.6, exp: p.strength * 2.5 };
+}
+
+// Map a destination pixel to source coordinates (tilt inverse only).
+function tiltInverse(x, y, w, h, t) {
+  const ny = h > 1 ? y / (h - 1) : 0;
+  const kx = 1 + t * (1 - ny);                  // sample wider near the top
+  const sx = w / 2 + (x - w / 2) * kx;
+  const sy = (h - 1) * ((1 + t) * ny) / (1 + t * ny); // compress the top rows
+  return [sx, sy];
+}
+
+// Map a source point to destination coordinates (for the guide overlay).
+function tiltForward(sx, sy, w, h, t) {
+  const q = h > 1 ? sy / (h - 1) : 0;
+  const ny = q / ((1 + t) - t * q);
+  const kx = 1 + t * (1 - ny);
+  return [w / 2 + (sx - w / 2) / kx, (h - 1) * ny, kx];
+}
+
+function warp(src, dst, w, h, p) {
+  const { t, exp } = tiltParams(p);
+  const cx = p.cx * w, cy = p.cy * h;
+  const R = p.radius * Math.min(w, h);
+  const s = src.data, d = dst.data;
+  const halfW = w / 2;
+  for (let y = 0; y < h; y++) {
+    const ny = h > 1 ? y / (h - 1) : 0;
+    const kx = 1 + t * (1 - ny);
+    const sy0 = (h - 1) * ((1 + t) * ny) / (1 + t * ny);
+    for (let x = 0; x < w; x++) {
+      let sx = halfW + (x - halfW) * kx;
+      let sy = sy0;
+      const dx = sx - cx, dy = sy - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (exp > 0 && dist > 0 && dist < R) {
+        const scale = Math.pow(dist / R, exp);
+        sx = cx + dx * scale;
+        sy = cy + dy * scale;
+      }
+      const di = (y * w + x) * 4;
+      if (sx < 0 || sy < 0 || sx > w - 1 || sy > h - 1) {
+        d[di] = d[di + 1] = d[di + 2] = 0; d[di + 3] = 255;
+      } else {
+        const x0 = sx | 0, y0 = sy | 0;
+        const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+        const fx = sx - x0, fy = sy - y0;
+        const i00 = (y0 * w + x0) * 4, i10 = (y0 * w + x1) * 4;
+        const i01 = (y1 * w + x0) * 4, i11 = (y1 * w + x1) * 4;
+        for (let c = 0; c < 3; c++) {
+          const top = s[i00 + c] + (s[i10 + c] - s[i00 + c]) * fx;
+          const bot = s[i01 + c] + (s[i11 + c] - s[i01 + c]) * fx;
+          d[di + c] = top + (bot - top) * fy;
+        }
+        d[di + 3] = 255;
+      }
+    }
+  }
+}
+
+// ---- rendering -----------------------------------------------------------
+
+let renderQueued = false;
+function requestRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
+}
+
+function render() {
+  if (!state.preview) return;
+  const { w, h, src } = state.preview;
+  const ctx = view.getContext("2d");
+  const out = ctx.createImageData(w, h);
+  warp(src, out, w, h, state);
+  ctx.putImageData(out, 0, 0);
+  drawGuide(ctx, w, h);
+}
+
+function drawGuide(ctx, w, h) {
+  const { t } = tiltParams(state);
+  const [gx, gy, kx] = tiltForward(state.cx * w, state.cy * h, w, h, t);
+  const R = state.radius * Math.min(w, h) / kx;
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.55)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.arc(gx, gy, R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(gx - 6, gy); ctx.lineTo(gx + 6, gy);
+  ctx.moveTo(gx, gy - 6); ctx.lineTo(gx, gy + 6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---- image loading -------------------------------------------------------
+
+async function loadImage(source) {
+  let bmp;
+  try {
+    bmp = await createImageBitmap(source, { imageOrientation: "from-image" });
+  } catch (e) {
+    try { bmp = await createImageBitmap(source); }
+    catch (e2) { alert("Couldn’t read that as an image."); return; }
+  }
+  const full = document.createElement("canvas");
+  full.width = bmp.width;
+  full.height = bmp.height;
+  full.getContext("2d").drawImage(bmp, 0, 0);
+  state.full = full;
+
+  const scale = Math.min(1, PREVIEW_MAX / Math.max(bmp.width, bmp.height));
+  const pw = Math.max(1, Math.round(bmp.width * scale));
+  const ph = Math.max(1, Math.round(bmp.height * scale));
+  const pc = document.createElement("canvas");
+  pc.width = pw; pc.height = ph;
+  pc.getContext("2d").drawImage(bmp, 0, 0, pw, ph);
+  state.preview = { w: pw, h: ph, src: pc.getContext("2d").getImageData(0, 0, pw, ph) };
+  bmp.close && bmp.close();
+
+  view.width = pw; view.height = ph;
+  view.hidden = false;
+  placeholder.hidden = true;
+  stage.classList.remove("empty");
+  downloadBtn.disabled = false;
+  requestRender();
+}
+
+// ---- interaction ---------------------------------------------------------
+
+function setCenterFromEvent(ev) {
+  if (!state.preview) return;
+  const rect = view.getBoundingClientRect();
+  const { w, h } = state.preview;
+  const x = (ev.clientX - rect.left) * (w / rect.width);
+  const y = (ev.clientY - rect.top) * (h / rect.height);
+  const { t } = tiltParams(state);
+  const [sx, sy] = tiltInverse(x, y, w, h, t);
+  state.cx = Math.min(1, Math.max(0, sx / w));
+  state.cy = Math.min(1, Math.max(0, sy / h));
+  requestRender();
+}
+
+let dragging = false;
+view.addEventListener("pointerdown", ev => {
+  dragging = true;
+  view.setPointerCapture(ev.pointerId);
+  setCenterFromEvent(ev);
+});
+view.addEventListener("pointermove", ev => { if (dragging) setCenterFromEvent(ev); });
+view.addEventListener("pointerup", () => { dragging = false; });
+
+for (const [key, el] of Object.entries(sliders)) {
+  el.addEventListener("input", () => {
+    state[key] = el.value / 100;
+    el.parentElement.querySelector("output").textContent = el.value;
+    requestRender();
+  });
+}
+
+document.getElementById("reset").addEventListener("click", () => {
+  Object.assign(state, { cx: 0.5, cy: 0.45, strength: 0.55, radius: 0.45, tilt: 0.25 });
+  for (const [key, el] of Object.entries(sliders)) {
+    el.value = Math.round(state[key] * 100);
+    el.parentElement.querySelector("output").textContent = el.value;
+  }
+  requestRender();
+});
+
+document.getElementById("file").addEventListener("change", ev => {
+  if (ev.target.files[0]) loadImage(ev.target.files[0]);
+});
+
+document.addEventListener("dragover", ev => ev.preventDefault());
+document.addEventListener("drop", ev => {
+  ev.preventDefault();
+  const f = [...ev.dataTransfer.files].find(f => f.type.startsWith("image/"));
+  if (f) loadImage(f);
+});
+
+document.addEventListener("paste", ev => {
+  const f = [...(ev.clipboardData?.items || [])]
+    .find(i => i.type.startsWith("image/"))?.getAsFile();
+  if (f) loadImage(f);
+});
+
+// ---- export --------------------------------------------------------------
+
+downloadBtn.addEventListener("click", () => {
+  if (!state.full) return;
+  const w = state.full.width, h = state.full.height;
+  const src = state.full.getContext("2d").getImageData(0, 0, w, h);
+  const out = document.createElement("canvas");
+  out.width = w; out.height = h;
+  const ctx = out.getContext("2d");
+  const dst = ctx.createImageData(w, h);
+  warp(src, dst, w, h, state);
+  ctx.putImageData(dst, 0, 0);
+  out.toBlob(blob => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "imax-front-row.png";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, "image/png");
+});
+</script>
+</body>
+</html>
